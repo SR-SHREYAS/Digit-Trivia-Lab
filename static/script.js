@@ -33,7 +33,7 @@ let drawing = false;
 let lastX = 0;
 let lastY = 0;
 
-// Set initial canvas background to white
+// Set initial canvas background to white (Standard MNIST-like)
 function resetCanvasBackground() {
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -144,6 +144,7 @@ function clearExploreUI() {
 // ----- Buttons -----
 clearBtn.addEventListener("click", () => {
     resetCanvasBackground();
+    stopAnimation(); // Stop the pulse loop
     predictedNumberEl.textContent = "–";
     confidenceTextEl.textContent = "Confidence: –";
     confidenceFillEl.style.width = "0%";
@@ -153,12 +154,250 @@ clearBtn.addEventListener("click", () => {
     hideTooltip();
 });
 
+// ----- CNN Animation (Refined) -----
+const overlayCanvas = document.getElementById("overlay-canvas");
+const overlayCtx = overlayCanvas.getContext("2d");
+
+let animationId = null; // To stop the loop
+let isScanning = false;
+
+function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// Helper: Apply a convolution kernel to image data
+function applyKernel(ctx, width, height, kernel) {
+    const imgData = ctx.getImageData(0, 0, width, height);
+    const pixels = imgData.data;
+    const output = ctx.createImageData(width, height);
+    const outPixels = output.data;
+    const side = Math.round(Math.sqrt(kernel.length));
+    const halfSide = Math.floor(side / 2);
+
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            let r = 0, g = 0, b = 0;
+            for (let ky = 0; ky < side; ky++) {
+                for (let kx = 0; kx < side; kx++) {
+                    const scy = y + ky - halfSide;
+                    const scx = x + kx - halfSide;
+                    if (scy >= 0 && scy < height && scx >= 0 && scx < width) {
+                        const srcOff = (scy * width + scx) * 4;
+                        const wt = kernel[ky * side + kx];
+                        r += pixels[srcOff] * wt;
+                        g += pixels[srcOff + 1] * wt;
+                        b += pixels[srcOff + 2] * wt;
+                    }
+                }
+            }
+            const dstOff = (y * width + x) * 4;
+            outPixels[dstOff] = r;
+            outPixels[dstOff + 1] = g;
+            outPixels[dstOff + 2] = b;
+            outPixels[dstOff + 3] = 255; // Alpha
+        }
+    }
+    ctx.putImageData(output, 0, 0);
+}
+
+// 1. Convolution Flashes (Real Pixel Transformations)
+async function animateConvolution() {
+    const w = overlayCanvas.width;   // 100
+    const h = overlayCanvas.height;  // 100
+
+    // Draw scaled down version of main canvas
+    overlayCtx.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, w, h);
+
+    // Define Kernels
+    const kernels = [
+        { name: "Edge Detection", kernel: [-1, -1, -1, -1, 8, -1, -1, -1, -1], color: "#00ffff" }, // Cyan
+        { name: "Sharpen", kernel: [0, -1, 0, -1, 5, -1, 0, -1, 0], color: "#ff00ff" },            // Magenta
+        { name: "Box Blur", kernel: [1 / 9, 1 / 9, 1 / 9, 1 / 9, 1 / 9, 1 / 9, 1 / 9, 1 / 9, 1 / 9], color: "#ffff00" } // Yellow
+    ];
+
+    // Flash each filter
+    for (let k of kernels) {
+        if (!isScanning) break;
+
+        // Apply Kernel
+        applyKernel(overlayCtx, w, h, k.kernel);
+
+        // Tint it
+        overlayCtx.globalCompositeOperation = "source-atop";
+        overlayCtx.fillStyle = k.color;
+        overlayCtx.globalAlpha = 0.3;
+        overlayCtx.fillRect(0, 0, w, h);
+        overlayCtx.globalAlpha = 1.0;
+        overlayCtx.globalCompositeOperation = "source-over";
+
+        await sleep(200);
+
+        // Reset for next (optional, or let them stack? Let's stack for "deep" learning effect)
+        // Actually, stacking might make it messy. Let's reset to original then apply next.
+        if (k !== kernels[kernels.length - 1]) {
+            overlayCtx.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, w, h);
+        }
+    }
+}
+
+// 2. The Scan: Smooth vertical sweep (Mini-Map)
+async function animateScan() {
+    const w = overlayCanvas.width;
+    const h = overlayCanvas.height;
+
+    // We DO NOT clear rect here, so we scan OVER the transformed image
+
+    // Grid settings (smaller for mini-map)
+    const gridSize = 10;
+
+    overlayCtx.strokeStyle = "rgba(0, 255, 204, 0.4)"; // Brighter grid
+    overlayCtx.lineWidth = 1;
+    overlayCtx.shadowBlur = 0;
+
+    // Scan line settings
+    const scanHeight = 4;
+
+    for (let y = 0; y < h; y += 2) {
+        if (!isScanning) break;
+
+        // Redraw the transformed image background each frame? 
+        // No, that's expensive. Instead, we use a trick:
+        // We only draw the scan line and grid ON TOP.
+        // But to avoid trails, we need to restore the background.
+        // Let's simplify: The scan line is additive.
+
+        // Actually, to keep it clean, let's just draw the scan line.
+        // The grid will be drawn by the Wave Loop next.
+
+        overlayCtx.save();
+        overlayCtx.shadowBlur = 10;
+        overlayCtx.shadowColor = "#00ffcc";
+        overlayCtx.fillStyle = "rgba(0, 255, 204, 0.5)";
+        overlayCtx.fillRect(0, y, w, scanHeight);
+        overlayCtx.restore();
+
+        // Fade out trails slightly? No, let's just let it sweep.
+        // To clear the previous scan line without clearing the background image,
+        // we would need layers. Since we don't have layers, we'll accept a "buildup"
+        // or just skip the scan line clearing and move to the grid loop quickly.
+        // BETTER APPROACH: Just flash the grid row by row.
+
+        await sleep(10);
+    }
+    // Clear trails before loop?
+    // Let's just move to the loop which redraws everything.
+}
+
+// 3. The Wave: 3D Grid Loop (Mini-Map)
+function startWaveLoop() {
+    stopAnimation(); // Ensure no double loops
+    isScanning = true; // Keep flag active for loop
+
+    const w = overlayCanvas.width;
+    const h = overlayCanvas.height;
+    const gridSize = 10; // Smaller grid
+    const cols = Math.ceil(w / gridSize);
+    const rows = Math.ceil(h / gridSize);
+
+    // Capture the "Transformed State" to use as background
+    // This is the state left by animateConvolution
+    const backgroundCanvas = document.createElement("canvas");
+    backgroundCanvas.width = w;
+    backgroundCanvas.height = h;
+    const bgCtx = backgroundCanvas.getContext("2d");
+    bgCtx.drawImage(overlayCanvas, 0, 0);
+
+    let startTime = Date.now();
+
+    function frame() {
+        if (!isScanning) return;
+
+        const now = Date.now();
+        const elapsed = (now - startTime) / 1000;
+
+        overlayCtx.clearRect(0, 0, w, h);
+
+        // 1. Draw the persistent transformed image background
+        overlayCtx.globalAlpha = 0.8; // Slightly dim it
+        overlayCtx.drawImage(backgroundCanvas, 0, 0);
+        overlayCtx.globalAlpha = 1.0;
+
+        overlayCtx.lineWidth = 1;
+
+        for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+                const x = c * gridSize;
+                const y = r * gridSize;
+
+                // Wave math: Diagonal wave from Bottom-Right
+                // User asked for "grid in bottom right corner"
+                // Let's make the wave flow from Top-Left to Bottom-Right to match reading direction?
+                // Or Bottom-Right to Top-Left?
+                // Let's stick to the diagonal flow.
+
+                const phase = (c + r) * 0.3;
+                const val = Math.sin(elapsed * 3 + phase);
+
+                const alpha = 0.2 + 0.3 * (0.5 + 0.5 * val);
+                const scale = 1.0 + 0.1 * val;
+
+                overlayCtx.save();
+                const cx = x + gridSize / 2;
+                const cy = y + gridSize / 2;
+
+                overlayCtx.translate(cx, cy);
+                overlayCtx.scale(scale, scale);
+
+                overlayCtx.strokeStyle = `rgba(0, 255, 204, ${alpha})`;
+                overlayCtx.strokeRect(-gridSize / 2, -gridSize / 2, gridSize, gridSize);
+
+                overlayCtx.restore();
+            }
+        }
+
+        animationId = requestAnimationFrame(frame);
+    }
+
+    frame();
+}
+
+function stopAnimation() {
+    isScanning = false;
+    if (animationId) {
+        cancelAnimationFrame(animationId);
+        animationId = null;
+    }
+    overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+}
+
 predictBtn.addEventListener("click", async () => {
+    if (predictBtn.disabled) return;
+
     const dataUrl = canvas.toDataURL("image/png");
-    setStatus("Sending to model…", "loading");
+
+    // Disable button
+    predictBtn.disabled = true;
+    predictBtn.style.opacity = "0.7";
+    predictBtn.style.cursor = "not-allowed";
+
+    setStatus("Processing...", "loading");
     hideTooltip();
 
     try {
+        // Start sequence
+        isScanning = true;
+
+        // 1. Convolution Flashes
+        await animateConvolution();
+
+        // 2. Scan
+        await animateScan();
+
+        // 3. Wave Loop
+        startWaveLoop();
+
+        setStatus("Sending to model…", "loading");
+
         const response = await fetch("/predict", {
             method: "POST",
             headers: {
@@ -177,6 +416,11 @@ predictBtn.addEventListener("click", async () => {
     } catch (err) {
         console.error(err);
         setStatus("Error contacting model", "error");
+    } finally {
+        // Re-enable button
+        predictBtn.disabled = false;
+        predictBtn.style.opacity = "1";
+        predictBtn.style.cursor = "pointer";
     }
 });
 
@@ -249,7 +493,7 @@ function buildTooltipText(type) {
     if (type === "prime-factors") {
         if (!a.prime_factors || a.prime_factors.length === 0) {
             return `Prime factorization splits ${n} into prime building blocks.\n` +
-                   `Here we don't have non-trivial prime factors (like for 0 or 1).`;
+                `Here we don't have non-trivial prime factors (like for 0 or 1).`;
         }
         const pf = a.prime_factors;
         return `Prime factorization writes ${n} as a product of primes.\nExample: ${pf.join(" × ")}.`;

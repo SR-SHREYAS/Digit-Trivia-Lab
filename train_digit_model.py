@@ -33,12 +33,24 @@ def main():
         metrics=["accuracy"],
     )
 
-    print("✅ Starting training...")
+    # --- DATA AUGMENTATION ---
+    from tensorflow.keras.preprocessing.image import ImageDataGenerator
+
+    datagen = ImageDataGenerator(
+        rotation_range=10,      # Rotate +/- 10 degrees
+        zoom_range=0.1,         # Zoom +/- 10%
+        width_shift_range=0.1,  # Shift horizontally +/- 10%
+        height_shift_range=0.1  # Shift vertically +/- 10%
+    )
+    
+    # datagen.flow expects (batch, height, width, channels)
+    train_gen = datagen.flow(x_train, y_train, batch_size=64)
+
+    print("✅ Starting training with Data Augmentation...")
     model.fit(
-        x_train, y_train,
-        epochs=3,
-        batch_size=64,
-        validation_split=0.1
+        train_gen,
+        epochs=5,
+        validation_data=(x_test, y_test)
     )
 
     # 6. Evaluate on test set

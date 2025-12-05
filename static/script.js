@@ -33,9 +33,9 @@ let drawing = false;
 let lastX = 0;
 let lastY = 0;
 
-// Set initial canvas background to white (Standard MNIST-like)
+// Set initial canvas background to dark navy
 function resetCanvasBackground() {
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = "#020617";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 }
 resetCanvasBackground();
@@ -44,7 +44,7 @@ resetCanvasBackground();
 ctx.lineWidth = 7;
 ctx.lineCap = "round";
 ctx.lineJoin = "round";
-ctx.strokeStyle = "#000000";
+ctx.strokeStyle = "#00ffcc";
 
 // Map mouse/touch coordinates to canvas coordinates (handles CSS scaling)
 function getCanvasCoords(clientX, clientY) {
@@ -57,56 +57,53 @@ function getCanvasCoords(clientX, clientY) {
     };
 }
 
-function startDrawingAt(clientX, clientY) {
+canvas.addEventListener("mousedown", (e) => {
     drawing = true;
-    const { x, y } = getCanvasCoords(clientX, clientY);
+    const { x, y } = getCanvasCoords(e.clientX, e.clientY);
     lastX = x;
     lastY = y;
-}
+});
 
-function drawStrokeTo(clientX, clientY) {
+canvas.addEventListener("mousemove", (e) => {
     if (!drawing) return;
-    const { x, y } = getCanvasCoords(clientX, clientY);
+    const { x, y } = getCanvasCoords(e.clientX, e.clientY);
     ctx.beginPath();
     ctx.moveTo(lastX, lastY);
     ctx.lineTo(x, y);
     ctx.stroke();
     lastX = x;
     lastY = y;
-}
-
-function stopDrawing() {
-    drawing = false;
-}
-
-// Mouse events
-canvas.addEventListener("mousedown", (e) => {
-    startDrawingAt(e.clientX, e.clientY);
 });
 
-canvas.addEventListener("mousemove", (e) => {
-    drawStrokeTo(e.clientX, e.clientY);
-});
+canvas.addEventListener("mouseup", () => drawing = false);
+canvas.addEventListener("mouseout", () => drawing = false);
 
-canvas.addEventListener("mouseup", stopDrawing);
-canvas.addEventListener("mouseleave", stopDrawing);
-
-// Touch events
+// Touch support
 canvas.addEventListener("touchstart", (e) => {
     e.preventDefault();
+    drawing = true;
     const touch = e.touches[0];
-    startDrawingAt(touch.clientX, touch.clientY);
+    const { x, y } = getCanvasCoords(touch.clientX, touch.clientY);
+    lastX = x;
+    lastY = y;
 });
 
 canvas.addEventListener("touchmove", (e) => {
     e.preventDefault();
+    if (!drawing) return;
     const touch = e.touches[0];
-    drawStrokeTo(touch.clientX, touch.clientY);
+    const { x, y } = getCanvasCoords(touch.clientX, touch.clientY);
+    ctx.beginPath();
+    ctx.moveTo(lastX, lastY);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+    lastX = x;
+    lastY = y;
 });
 
 canvas.addEventListener("touchend", (e) => {
     e.preventDefault();
-    stopDrawing();
+    drawing = false;
 });
 
 // ----- UI helpers -----
@@ -141,7 +138,8 @@ function clearExploreUI() {
     puzzleListEl.appendChild(li);
 }
 
-// ----- Buttons -----
+// ----- Button Handlers -----
+
 clearBtn.addEventListener("click", () => {
     resetCanvasBackground();
     stopAnimation(); // Stop the pulse loop
@@ -370,10 +368,78 @@ function stopAnimation() {
     overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
 }
 
+// ----- Button Handlers -----
+
+clearBtn.addEventListener("click", () => {
+    resetCanvasBackground();
+    // Clear results
+    predictedNumberEl.textContent = "--";
+    confidenceTextEl.textContent = "";
+    confidenceFillEl.style.width = "0%";
+    clearAnalysisUI();
+    clearExploreUI();
+    setStatus("Ready for input", "ok");
+    hideTooltip();
+
+    // Restart the idle wave loop (resets background to empty/black)
+    startWaveLoop();
+});
+
+// Helper: Invert Colors (Neon on Dark -> Black on White) for Prediction
+function getInvertedCanvasDataURL(sourceCanvas) {
+    const w = sourceCanvas.width;
+    const h = sourceCanvas.height;
+
+    // Create a temp canvas to process pixel data
+    const tempCanvas = document.createElement("canvas");
+    tempCanvas.width = w;
+    tempCanvas.height = h;
+    const tCtx = tempCanvas.getContext("2d");
+
+    // Draw original image
+    tCtx.drawImage(sourceCanvas, 0, 0);
+
+    // Get pixel data
+    const imgData = tCtx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+
+    // Loop through pixels
+    for (let i = 0; i < data.length; i += 4) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+
+        // Logic: 
+        // Background is Dark (#020617) -> r=2, g=6, b=23
+        // Ink is Neon (#00ffcc) -> r=0, g=255, b=204
+
+        // If it's "bright" (ink), make it BLACK (0,0,0)
+        // If it's "dark" (background), make it WHITE (255,255,255)
+
+        if (g > 50 || b > 50) {
+            // Ink -> Black
+            data[i] = 0;
+            data[i + 1] = 0;
+            data[i + 2] = 0;
+        } else {
+            // Background -> White
+            data[i] = 255;
+            data[i + 1] = 255;
+            data[i + 2] = 255;
+        }
+        // Alpha stays 255
+        data[i + 3] = 255;
+    }
+
+    tCtx.putImageData(imgData, 0, 0);
+    return tempCanvas.toDataURL("image/png");
+}
+
 predictBtn.addEventListener("click", async () => {
     if (predictBtn.disabled) return;
 
-    const dataUrl = canvas.toDataURL("image/png");
+    // Capture INVERTED image for the model
+    const dataUrl = getInvertedCanvasDataURL(canvas);
 
     // Disable button
     predictBtn.disabled = true;
@@ -384,6 +450,9 @@ predictBtn.addEventListener("click", async () => {
     hideTooltip();
 
     try {
+        // Stop any existing idle wave
+        stopAnimation();
+
         // Start sequence
         isScanning = true;
 
@@ -525,6 +594,9 @@ analysisListEl.addEventListener("mousemove", (e) => {
         hideTooltip();
     }
 });
+
+// Start the idle wave animation on load
+startWaveLoop();
 
 analysisListEl.addEventListener("mouseleave", () => {
     hideTooltip();
